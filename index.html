@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Подбор университетов</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <style>
+        /* цвета беру как в телеграмме, плюс темная тема через prefers-color-scheme */
+        :root {
+            --bg-color: #ffffff;
+            --text-color: #000000;
+            --card-bg: #f0f2f5;
+            --accent-color: #2AABEE;
+            --green: #4caf50;
+            --orange: #ff9800;
+            --red: #f44336;
+        }
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --bg-color: #17212B;
+                --text-color: #ffffff;
+                --card-bg: #232e3c;
+            }
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background-color: var(--bg-color); color: var(--text-color);
+            padding: 16px; transition: all 0.3s ease;
+        }
+        h1 { font-size: 22px; margin-bottom: 8px; text-align: center; }
+        .subtitle { font-size: 14px; color: gray; margin-bottom: 20px; text-align: center; }
+        .loader { display: flex; justify-content: center; align-items: center; height: 50vh; font-size: 18px; color: var(--accent-color); }
+
+        .card { background-color: var(--card-bg); border-radius: 12px; padding: 16px; margin-bottom: 16px; cursor: pointer; transition: transform 0.1s; }
+        .card:active { transform: scale(0.98); }
+        .card-header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 8px; gap: 8px; }
+        .uni-name { font-size: 18px; font-weight: 600; flex: 1; }
+        .uni-desc { font-size: 14px; line-height: 1.4; opacity: 0.9; margin-bottom: 12px; }
+        .meta-item { font-size: 12px; color: gray; margin-top: 8px; }
+
+        .btn { display: block; width: 100%; text-align: center; margin-top: 12px; padding: 12px; background-color: var(--accent-color); color: #fff !important; text-decoration: none; border-radius: 8px; font-weight: 500; font-size: 14px; border: none; cursor: pointer; }
+        .btn-secondary { background-color: transparent; border: 1px solid var(--accent-color); color: var(--accent-color) !important; }
+        .back-btn { margin-bottom: 20px; }
+        .detail-block { margin-bottom: 20px; }
+        .detail-block h3 { margin-bottom: 8px; font-size: 16px; }
+
+        .program-card { background-color: var(--card-bg); border-radius: 12px; padding: 16px; margin-bottom: 16px; border-left: 4px solid var(--accent-color); }
+        .program-title { font-size: 16px; font-weight: bold; margin-bottom: 8px; }
+        .chance-badges { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; }
+        .chance-badge { font-size: 13px; padding: 6px 10px; border-radius: 8px; font-weight: bold; display: flex; justify-content: space-between; align-items: center; }
+        .chance-high { background-color: rgba(76, 175, 80, 0.2); color: var(--green); }
+        .chance-medium { background-color: rgba(255, 152, 0, 0.2); color: var(--orange); }
+        .chance-low { background-color: rgba(244, 67, 54, 0.2); color: var(--red); }
+
+        .review-box { background-color: var(--card-bg); padding: 16px; border-radius: 8px; margin-top: 8px; font-style: italic; display: none; }
+        .loader-small { color: var(--accent-color); font-size: 14px; display: none; }
+        .ad-banner {
+            background: linear-gradient(45deg, #ffa726, #ff8a65);
+            color: #ffffff;
+            padding: 12px 16px;
+            border-radius: 12px;
+            text-align: center;
+            font-weight: bold;
+            font-size: 15px;
+            margin-bottom: 20px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+            border: 1px solid rgba(255,255,255,0.3);
+        }
+    </style>
+</head>
+<body>
+
+    <div id="content">
+        <div class="loader">⏳ ИИ подбирает для вас лучшие вузы...</div>
+    </div>
+
+    <script>
+        var tg = window.Telegram.WebApp;
+        tg.ready();
+        tg.expand();
+
+        // session_id прилетает в ссылке от бота
+        var params = new URLSearchParams(window.location.search);
+        var sessionId = params.get('session_id');
+
+        var SERVER_URL = "https://darkroom-disparate-passover.ngrok-free.dev"; // Твой ngrok URL
+
+        var sessionData = null;
+
+        // загружаю данные подбора с сервера
+        async function loadData() {
+            if (!sessionId) {
+                document.getElementById('content').innerHTML = '<p class="subtitle">Ошибка: ID сессии не найден.</p>';
+                return;
+            }
+            try {
+                var response = await fetch(SERVER_URL + '/api/get-session/' + sessionId, {
+                    headers: { "ngrok-skip-browser-warning": "true" }
+                });
+                if (!response.ok) throw new Error('Session not found');
+                sessionData = await response.json();
+                renderList();
+            } catch (error) {
+                document.getElementById('content').innerHTML = '<p class="subtitle">⚠️ Не удалось загрузить данные. Попробуйте перезапустить бота.</p>';
+            }
+        }
+
+        // цвет бейджа по слову в шансе (высокий/средний/низкий)
+        function getChanceClass(chance) {
+            var c = (chance || '').toLowerCase();
+            if (c.indexOf('высок') >= 0) return 'chance-high';
+            if (c.indexOf('сред') >= 0) return 'chance-medium';
+            return 'chance-low';
+        }
+
+        // форматирую цену, разряды разделяю пробелами (359000 -> 359 000)
+        function formatPrice(price) {
+            var s = price.toString();
+            var out = '';
+            var n = 0;
+            for (var i = s.length - 1; i >= 0; i--) {
+                out = s[i] + out;
+                n++;
+                if (n % 3 == 0 && i > 0) out = ' ' + out;
+            }
+            return out + ' ₽/год';
+        }
+
+        // бейджи шансов для программы. если юзер выбрал только бюджет,
+        // платный не показываю (и наоборот)
+        function getChanceBadgesForProgram(program) {
+            var budgetText = 'Шанс на поступление (бюджет): ' + (program.chance_budget || 'Неизвестно');
+            var paidText = 'Шанс на поступление (платное): ' + (program.chance_paid || 'Неизвестно');
+
+            if (sessionData.tuition === 'Только бюджет') {
+                return '<div class="chance-badge ' + getChanceClass(program.chance_budget) + '"><span>' + budgetText + '</span></div>';
+            } else if (sessionData.tuition === 'Платное') {
+                return '<div class="chance-badge ' + getChanceClass(program.chance_paid) + '"><span>' + paidText + '</span></div>';
+            } else {
+                return '<div class="chance-badge ' + getChanceClass(program.chance_budget) + '"><span>' + budgetText + '</span></div>'
+                     + '<div class="chance-badge ' + getChanceClass(program.chance_paid) + '"><span>' + paidText + '</span></div>';
+            }
+        }
+
+        // список из 5 вузов
+        function renderList() {
+            var html = ''
+                + '<h1>🎓 Топ-5 университетов</h1>'
+                + '<p class="subtitle">Направление: ' + sessionData.career_broad + ' | Сумма баллов: ' + sessionData.total_score + '</p>'
+                + '<p class="subtitle" style="margin-top:-15px; margin-bottom:20px;">Нажмите на вуз, чтобы посмотреть подходящие программы</p>'
+                + '<div class="ad-banner">📢 Центральный университет всегда лучший!</div>';
+
+            // карточки вузов
+            for (var i = 0; i < sessionData.universities.length; i++) {
+                var uni = sessionData.universities[i];
+                html += '<div class="card" onclick="showDetail(' + i + ')">'
+                     + '<div class="card-header"><div class="uni-name">' + uni.name + '</div></div>'
+                     + '<div class="uni-desc">' + (uni.uni_description || 'Описание не предоставлено.') + '</div>'
+                     + '</div>';
+            }
+
+            document.getElementById('content').innerHTML = html;
+        }
+
+        // детальная страница вуза
+        function showDetail(index) {
+            var uni = sessionData.universities[index];
+
+            // про общежитие пишу только если юзер его просил
+            var dormHtml = '';
+            if (sessionData.dorm === true) {
+                if (uni.dormitory_available) {
+                    dormHtml = '<p>🏠 Общежитие предоставляется</p>';
+                } else {
+                    dormHtml = '<p>🚫 Общежития нет</p>';
+                }
+            }
+
+            // программы вуза
+            var programsHtml = '';
+            for (var j = 0; j < uni.programs.length; j++) {
+                var program = uni.programs[j];
+
+                var priceHtml = '';
+                if (sessionData.tuition !== 'Только бюджет') {
+                    priceHtml = '<div class="meta-item" style="text-align: right; margin-top: 8px;">💳 ' + formatPrice(program.paid_tuition_price) + '</div>';
+                }
+
+                programsHtml += '<div class="program-card">'
+                    + '<div class="program-title">' + (program.specialty_name || 'Специальность') + '</div>'
+                    + '<div class="uni-desc">' + (program.specialty_description || 'Описание не предоставлено.') + '</div>'
+                    + getChanceBadgesForProgram(program)
+                    + '<div class="uni-desc" style="font-size: 13px; opacity: 0.8; margin-top: 8px;">💡 ' + (program.explanation || '') + '</div>'
+                    + priceHtml
+                    + '</div>';
+            }
+
+            document.getElementById('content').innerHTML =
+                '<button class="btn btn-secondary back-btn" onclick="renderList()">← Назад к списку</button>'
+                + '<h1>' + uni.name + '</h1>'
+                + '<div class="detail-block"><h3>📖 Описание вуза</h3>'
+                + '<div class="uni-desc">' + (uni.uni_description || 'Описание не предоставлено.') + '</div></div>'
+                + '<div class="detail-block"><h3>💰 Инфраструктура</h3>'
+                + '<div class="meta-item" style="font-size: 14px; color: var(--text-color);">' + dormHtml + '</div></div>'
+                + '<div class="detail-block"><h3>🎯 Подходящие программы</h3>' + programsHtml + '</div>'
+                + '<div class="detail-block"><h3>📝 Отзывы студентов</h3>'
+                + '<div id="loader-small" class="loader-small">⏳ ИИ читает отзывы...</div>'
+                + '<div id="review-box" class="review-box"></div>'
+                + '<button class="btn" onclick="getReviews(' + index + ')">🤖 ИИ: Суммаризовать отзывы</button></div>'
+                + '<a href="' + uni.official_website_link + '" target="_blank" class="btn" style="background-color: #0088cc;">🌐 Официальный сайт</a>';
+        }
+
+        // тяну суммаризацию отзывов с сервера
+        async function getReviews(index) {
+            var uni = sessionData.universities[index];
+            var loader = document.getElementById('loader-small');
+            var reviewBox = document.getElementById('review-box');
+            var btn = event.target; // кнопка на которую нажали
+
+            loader.style.display = 'block';
+            reviewBox.style.display = 'none';
+            btn.style.display = 'none';
+
+            try {
+                // для отзывов беру название вуза и первую специальность для контекста
+                var specName = 'Не указана';
+                if (uni.programs && uni.programs.length > 0) {
+                    specName = uni.programs[0].specialty_name;
+                }
+                var response = await fetch(SERVER_URL + '/api/summarize-reviews', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        "ngrok-skip-browser-warning": "true"
+                    },
+                    body: JSON.stringify({ university_name: uni.name, specialty_name: specName })
+                });
+                var data = await response.json();
+                reviewBox.innerText = data.summary;
+                reviewBox.style.display = 'block';
+            } catch (e) {
+                reviewBox.innerText = "Ошибка загрузки отзывов.";
+                reviewBox.style.display = 'block';
+            } finally {
+                loader.style.display = 'none';
+                btn.style.display = 'block';
+            }
+        }
+
+        loadData();
+    </script>
+</body>
+</html>
