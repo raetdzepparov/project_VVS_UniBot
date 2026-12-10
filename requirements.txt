@@ -1,0 +1,7 @@
+aiogram
+aiohttp
+beautifulsoup4
+fastapi
+python-dotenv
+requests
+uvicorn
